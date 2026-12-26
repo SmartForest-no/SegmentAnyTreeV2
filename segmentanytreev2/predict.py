@@ -3,6 +3,7 @@
     python -m segmentanytreev2.predict plot.laz                       # -> predictions/plot_segmented.laz + plot_trees.csv
     python -m segmentanytreev2.predict data/*.laz --out results/      # several files
     python -m segmentanytreev2.predict plots/ --format ply --tta      # a directory, PLY output, 4-rotation TTA
+    python -m segmentanytreev2.predict plot.laz --model satv2-mini    # 5x smaller network, fast inference
 
 Input: LAS/LAZ, PLY, NPY/NPZ (first three columns x, y, z) or text (x y z per line). Only x, y, z are used.
 Output per input file:
@@ -21,12 +22,12 @@ import numpy as np
 import torch
 
 from segmentanytreev2.io import POINT_CLOUD_SUFFIXES, PointCloud, read_point_cloud, write_point_cloud
-from segmentanytreev2.model import REPO, load_model
-from segmentanytreev2.pipeline import InferenceSettings, fuse, semantic_from_votes, window_candidates
+from segmentanytreev2.pipeline import InferenceSettings, fuse, place_windows, semantic_from_votes, window_candidates
 from segmentanytreev2.voxel import voxelize
+from segmentanytreev2.zoo import MODELS, add_model_arguments, from_arguments
 
-DEFAULT_CONFIG = REPO / "configs" / "segmentanytreev2_forinstance_v3.py"
-DEFAULT_WEIGHTS = REPO / "weights" / "segmentanytreev2_forinstance_v3.pth"
+DEFAULT_CONFIG = MODELS["satv2"].config
+DEFAULT_WEIGHTS = MODELS["satv2"].weights
 
 
 def segment_points(model, xyz: np.ndarray, s: InferenceSettings, verbose: bool = True):
@@ -37,9 +38,10 @@ def segment_points(model, xyz: np.ndarray, s: InferenceSettings, verbose: bool =
     offset = xyz.min(0)
     coord = (xyz - offset).astype(np.float32)       # local coordinates keep full precision in float32
     vs = voxelize(coord, s.grid, rep="mean")
-    cands, sem_acc, n_win = window_candidates(model, vs, s)
+    centers = place_windows(vs, s)
+    cands, sem_acc, n_win = window_candidates(model, vs, s, centers=centers)
     sem_vox = semantic_from_votes(sem_acc)
-    label_vox, rank = fuse(cands, vs, sem_vox, s)
+    label_vox, rank = fuse(cands, vs, sem_vox, s, centers)
     inst = label_vox[vs.inverse]
     sem = sem_vox[vs.inverse].astype(np.uint8)
     # consecutive tree ids 1..K
@@ -95,8 +97,7 @@ def main():
     ap.add_argument("--out", default="predictions", help="output directory (default: predictions)")
     ap.add_argument("--format", default="", choices=["", "laz", "las", "ply", "npz", "txt", "csv"],
                     help="output format (default: laz for LAS/LAZ input, ply otherwise)")
-    ap.add_argument("--weights", default=str(DEFAULT_WEIGHTS))
-    ap.add_argument("--config", default=str(DEFAULT_CONFIG))
+    add_model_arguments(ap)
     ap.add_argument("--tta", action="store_true", help="4 rotations about z (0/90/180/270 deg): ~4x slower, "
                                                        "+0.2 pp F1 on the FOR-instanceV2 test split")
     ap.add_argument("--no-flash", action="store_true", help="run without flash attention (if flash-attn is not installed)")
@@ -105,12 +106,11 @@ def main():
     args = ap.parse_args()
     if not torch.cuda.is_available():
         raise SystemExit("SegmentAnyTreeV2 inference needs a CUDA GPU")
-    s = InferenceSettings(max_voxels=args.max_voxels, tta_rot=(0.0, 90.0, 180.0, 270.0) if args.tta else (0.0,))
     files = collect_inputs(args.inputs)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    model, _ = load_model(args.config, args.weights, flash=not args.no_flash)
-    print(f"SegmentAnyTreeV2: {len(files)} file(s), weights {Path(args.weights).name}, "
+    model, s, weights = from_arguments(args, max_voxels=args.max_voxels)
+    print(f"SegmentAnyTreeV2: {len(files)} file(s), weights {weights.name}, "
           f"{'4-rotation TTA' if args.tta else 'single pass'}", flush=True)
     for f in files:
         print(f"{f.name}", flush=True)

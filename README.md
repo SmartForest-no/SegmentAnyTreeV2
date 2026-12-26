@@ -18,6 +18,10 @@ applied over the plot in overlapping windows whose predictions are fused into on
 Instance metrics at IoU 0.5, pooled over all plots; single pass, mean of three evaluations. Inference runs at
 about 37.5 s per million points on one NVIDIA A100 (peak GPU memory 14.7 GB).
 
+**New: [SegmentAnyTreeV2-mini](#segmentanytreev2-mini) (`--model satv2-mini`)**, a pruned version with 21.1 M instead
+of 103.2 M parameters and a fast inference pipeline. It reaches F1 90.4 on the same test split and segments all 29
+plots (70 million points) in about 3 minutes on a desktop GPU.
+
 ---
 
 ## Contents
@@ -50,7 +54,7 @@ about 37.5 s per million points on one NVIDIA A100 (peak GPU memory 14.7 GB).
 ### Steps
 
 ```bash
-# 1. get the code and the weights (the weights are stored with Git LFS, about 0.4 GB per model)
+# 1. get the code and the weights (the weights are stored with Git LFS: 0.4 GB per full model, 85 MB for the mini model)
 git lfs install
 git clone https://github.com/maciekwielgosz/SegmentAnyTreeV2.git
 cd SegmentAnyTreeV2
@@ -104,6 +108,7 @@ python -m segmentanytreev2.predict a.laz b.ply c.txt --out results/
 python -m segmentanytreev2.predict my_plot.laz --format ply     # output format: laz, las, ply, npz, txt, csv
 python -m segmentanytreev2.predict my_plot.laz --tta            # 4 rotations: ~4x slower, slightly better
 python -m segmentanytreev2.predict my_plot.laz --weights weights/segmentanytreev2_forinstance_v2.pth
+python -m segmentanytreev2.predict my_plot.laz --model satv2-mini   # small model, fast inference (section 3)
 ```
 
 **Input formats:** LAS/LAZ, PLY, NumPy (`.npy` array or `.npz` with `xyz`; first three columns are x, y, z) and
@@ -139,7 +144,9 @@ colours) to see the individual trees.
 |---|---|---|
 | `--out DIR` | `predictions` | output directory |
 | `--format` | `laz` for LAS/LAZ input, `ply` otherwise | output format |
-| `--weights`, `--config` | released v3 model | another model (e.g. one you trained) and its config |
+| `--model` | `satv2` | `satv2` (the model of the paper) or `satv2-mini` (small and fast, [section 3](#segmentanytreev2-mini)) |
+| `--layout` | `grid` for `satv2`, `canopy` for `satv2-mini` | where the 12 m windows are placed: on a regular grid, or only over canopy |
+| `--weights`, `--config` | released weights of `--model` | another model (e.g. one you trained) and its config |
 | `--tta` | off | 4 rotations about the vertical axis (0, 90, 180, 270°) |
 | `--max-voxels N` | 1,200,000 | voxel cap per 12 m window; lower it if the GPU runs out of memory |
 | `--no-flash` | off | run without flash-attention (if it could not be installed; results differ slightly) |
@@ -163,8 +170,9 @@ tree_id, semantic, score = segment_points(model, xyz, InferenceSettings())   # x
 |---|---|---:|---|
 | `weights/segmentanytreev2_forinstance_v3.pth` (**default**) | FOR-instance v3 training split (285 plots; ULS, ALS, TLS, MLS) | 90.2 | `045e1ee817257f04592ee6857da6d1860ff9bb5e640b8b8f91c3184f2b1e7fb0` |
 | `weights/segmentanytreev2_forinstance_v2.pth` | FOR-instanceV2 training split only (48 plots; public) | 89.0 | `a213fa542980d82af4a7f069e15231aee8f797828f201052f706c10639ed1317` |
+| `weights/satv2_mini.pth` (`--model satv2-mini`) | pruned from the default model and fine-tuned on the same data | 90.4 | `637fca82d2c89840970cabc7e6eb3859e75673bf82275e3a1f0195a01bf1763b` |
 
-Both use `configs/segmentanytreev2_forinstance_v3.py` for inference (same network) and were trained with the same
+The two full models use `configs/segmentanytreev2_forinstance_v3.py` for inference (same network) and were trained with the same
 recipe for the same number of optimizer steps (200 epochs, 8 × A100 40 GB, about 35 h). The v2 model is the one to
 use for a fair comparison with methods trained on the public FOR-instanceV2 data only.
 
@@ -182,7 +190,56 @@ Results of the default model per region of the FOR-instanceV2 test split (single
 | BlueCat | 1 | 537 | 89.4 | 81.8 | 85.4 | 91.5 |
 | Yuchen | 1 | 24 | 85.7 | 75.0 | 80.0 | 90.4 |
 
-Per-plot results of both models: [`results/forinstance_v2_test_per_scene.csv`](results/forinstance_v2_test_per_scene.csv).
+Per-plot results of both full models: [`results/forinstance_v2_test_per_scene.csv`](results/forinstance_v2_test_per_scene.csv).
+
+### SegmentAnyTreeV2-mini
+
+`satv2-mini` is the default model pruned to a fifth of its size, together with a faster inference pipeline. Input,
+output and all other options are the same as for the full model:
+
+```bash
+python -m segmentanytreev2.predict my_plot.laz --model satv2-mini
+```
+
+FOR-instanceV2 test split (29 plots, 70.1 million points, 1,744 trees), both models with the same fast pipeline on the
+same GPU (NVIDIA RTX 5060 Ti, 16 GB):
+
+| Model | Parameters | Windows | F1 | Precision | Recall | mIoU | Time, 29 plots | Peak GPU memory |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| SegmentAnyTreeV2 (full network) | 103.2 M | canopy | 90.2 | 92.9 | 87.7 | 87.7 | 195 s | 7.3 GB |
+| **SegmentAnyTreeV2-mini** | **21.1 M** | canopy | **90.4** | **93.0** | 87.9 | 87.5 | **189 s** | **6.9 GB** |
+
+Differences below about 0.3 F1 are within the variation between repeated runs, so the two are equally accurate on this
+benchmark. The time is the sum over the plots, without reading files and loading the model.
+
+**What is different in the network** (`configs/satv2_mini.py`)
+
+- The fourth encoder stage has 6 instead of 12 blocks and 256 instead of 384 channels.
+- About two thirds of the weights of the full model are in the sparse convolutions of the positional encoding (one per
+  block). In the coarse stages, each is replaced by a low-rank version: a projection to a quarter of the channels, a
+  small sparse convolution and a projection back. They were initialised by a Tucker decomposition of the trained kernels.
+- The pruned network was then fine-tuned for 50 epochs.
+- Inference uses the first 3 of the 6 decoder layers, so 20.3 M of the 21.1 M parameters are active.
+
+**What is different in the inference** (`segmentanytreev2/fast.py`, `segmentanytreev2/tiling.py`)
+
+- *Canopy windows:* instead of a regular grid, windows are placed only over canopy, so that every canopy cell lies
+  within 6 m of a window centre. This needs about 5 times fewer windows than a 4 m grid.
+- *Less work per window:* windows are batched and run in bf16; query seeds and decoder attention use random subsets of
+  the voxels. The final masks are always computed for all voxels.
+
+The speed comes from this pipeline, not from the smaller network: as the table shows, the full network takes almost
+the same time with it. Pruning reduces the size of the model, and GPU memory only slightly.
+
+**Which model to use**
+
+| Use | Model |
+|---|---|
+| Large areas, desktop GPUs, or where a small weights file matters | `satv2-mini` |
+| Reproducing the paper, or data unlike the benchmark | `satv2` (default) |
+
+`satv2-mini` has been evaluated on FOR-instanceV2 only; its transfer to other sites has not been measured yet. With
+`--layout grid` it uses a regular 4 m grid instead of canopy windows, which is slower.
 
 ---
 
@@ -204,6 +261,7 @@ point for point identical to the data used in the paper.
 ```bash
 python -m segmentanytreev2.evaluate --split test --out runs/eval/v3_test
 python -m segmentanytreev2.evaluate --split test --weights weights/segmentanytreev2_forinstance_v2.pth --out runs/eval/v2_test
+python -m segmentanytreev2.evaluate --split test --model satv2-mini --out runs/eval/mini_test
 ```
 
 Expected (default model): `POOLED over 29 scenes: TP/FP/FN 1541/137/203 precision 91.84 recall 88.36 F1 90.06`.
@@ -318,7 +376,8 @@ weights of the last epoch (epoch 200).
    floating crown fragments are discarded. Semantic labels are the class with the highest summed probability over
    all windows.
 
-All settings are in `segmentanytreev2/pipeline.py` (`InferenceSettings`); the paper's numbers use the defaults.
+All settings are in `segmentanytreev2/pipeline.py` (`InferenceSettings`); the paper's numbers use the defaults. The
+settings of `satv2-mini` are in `segmentanytreev2/zoo.py`.
 
 ---
 
@@ -344,6 +403,8 @@ segmentanytreev2/        inference, evaluation and data tools (Python package)
   predict.py             segment your own point clouds
   evaluate.py            benchmark evaluation (paper protocol)
   pipeline.py            windowing, candidate extraction, fusion; InferenceSettings
+  zoo.py                 the released models behind --model (satv2, satv2-mini)
+  fast.py, tiling.py     fast inference and canopy windows (satv2-mini)
   prepare.py             LAS/LAZ/PLY -> training/evaluation layout
   scene_stats.py, make_repeats.py, build_index.py   training data tools
   check_install.py       installation check
