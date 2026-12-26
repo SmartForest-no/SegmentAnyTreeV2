@@ -68,8 +68,12 @@ def _pairwise(idx_l, V, stride):
     return (C @ C.T).tocsr(), size
 
 
-def build_hypotheses(cands, V, vox_xyz, rank, step, radius, p: FusionParams, cache: Optional[dict] = None, stride: int = 2):
-    """Clusters + fused masks + per-cluster scores; cached per (filters) and (filters, tau)."""
+def build_hypotheses(cands, V, vox_xyz, rank, step, radius, p: FusionParams, cache: Optional[dict] = None, stride: int = 2,
+                     centers: Optional[np.ndarray] = None):
+    """Clusters + fused masks + per-cluster scores; cached per (filters) and (filters, tau).
+
+    centers: the window centres (K, 2) the candidates came from; None = the regular grid at `step`. Any other layout
+    must pass its centres, because the cluster score divides by the number of windows that could have seen a tree."""
     cache = {} if cache is None else cache
     fkey = ("f", p.conf_thr, p.boundary_filter, p.ground_filter)
     if fkey not in cache:
@@ -85,7 +89,8 @@ def build_hypotheses(cands, V, vox_xyz, rank, step, radius, p: FusionParams, cac
         n_rot = max(len(np.unique(view % 100)), 1)
         order = np.argsort(-r, kind="stable")
         assigned = np.zeros(len(idx_l), bool)
-        centers = window_centers(vox_xyz[:, :2], step)
+        if centers is None:
+            centers = window_centers(vox_xyz[:, :2], step)
         tree = cKDTree(centers)
         for s_ in order:
             if assigned[s_]:
@@ -168,6 +173,6 @@ def select_hypotheses(hyps, V, vox_counts, sem_final, p: FusionParams, info: Opt
 
 def fuse_and_merge(cands: List[WindowCandidates], V: int, vox_counts: np.ndarray, sem_final: np.ndarray,
                    vox_xyz: np.ndarray, rank: np.ndarray, step: float, radius: float, p: FusionParams,
-                   cache: Optional[dict] = None, info: Optional[dict] = None):
-    hyps = build_hypotheses(cands, V, vox_xyz, rank, step, radius, p, cache=cache)
+                   cache: Optional[dict] = None, info: Optional[dict] = None, centers: Optional[np.ndarray] = None):
+    hyps = build_hypotheses(cands, V, vox_xyz, rank, step, radius, p, cache=cache, centers=centers)
     return select_hypotheses(hyps, V, vox_counts, sem_final, p, info=info)

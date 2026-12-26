@@ -248,6 +248,23 @@ class MLP(nn.Module):
         return x
 
 
+class SparseFeatLinear(PointModule):
+    """Bias-free linear map of point.sparse_conv_feat, the tensor a sparse conv in its place would read (low-rank
+    CPE). It is not always point.feat: SerializedUnpooling adds the upsampled features to point.feat only, so the CPE
+    conv of the first block of each decoder stage sees the skip features alone, and the trained weights rely on that."""
+
+    def __init__(self, in_channels, out_channels):
+        super().__init__()
+        self.weight = nn.Parameter(torch.empty(out_channels, in_channels))
+        nn.init.kaiming_uniform_(self.weight, a=5 ** 0.5)
+
+    def forward(self, point: Point):
+        f = nn.functional.linear(point.sparse_conv_feat.features, self.weight.to(point.sparse_conv_feat.features.dtype))
+        point.sparse_conv_feat = point.sparse_conv_feat.replace_feature(f)
+        point.feat = f
+        return point
+
+
 class Block(PointModule):
     def __init__(
         self,
@@ -269,22 +286,40 @@ class Block(PointModule):
         enable_flash=True,
         upcast_attention=True,
         upcast_softmax=True,
+        cpe_rank=0,
     ):
         super().__init__()
         self.channels = channels
         self.pre_norm = pre_norm
 
-        self.cpe = PointSequential(
-            spconv.SubMConv3d(
-                channels,
-                channels,
-                kernel_size=3,
-                bias=True,
-                indice_key=cpe_indice_key,
-            ),
-            nn.Linear(channels, channels),
-            norm_layer(channels),
-        )
+        if cpe_rank and cpe_rank < channels:
+            # low-rank CPE (SegmentAnyTreeV2-mini): Linear C->r, 27-tap sparse conv r->r, Linear r->C, norm.
+            # 2Cr + 27r^2 weights instead of 28C^2. The released weights were initialised from the trained full CPE by a
+            # Tucker-2 decomposition (with the CPE linear folded into the last Linear) and then fine-tuned.
+            self.cpe = PointSequential(
+                SparseFeatLinear(channels, cpe_rank),
+                spconv.SubMConv3d(
+                    cpe_rank,
+                    cpe_rank,
+                    kernel_size=3,
+                    bias=True,
+                    indice_key=cpe_indice_key,
+                ),
+                nn.Linear(cpe_rank, channels),
+                norm_layer(channels),
+            )
+        else:
+            self.cpe = PointSequential(
+                spconv.SubMConv3d(
+                    channels,
+                    channels,
+                    kernel_size=3,
+                    bias=True,
+                    indice_key=cpe_indice_key,
+                ),
+                nn.Linear(channels, channels),
+                norm_layer(channels),
+            )
 
         self.norm1 = PointSequential(norm_layer(channels))
         self.attn = SerializedAttention(
@@ -549,9 +584,14 @@ class PointTransformerV3(PointModule):
         pdnorm_adaptive=False,
         pdnorm_affine=True,
         pdnorm_conditions=("ScanNet", "S3DIS", "Structured3D"),
+        enc_cpe_rank=None,
+        dec_cpe_rank=None,
     ):
         super().__init__()
         self.num_stages = len(enc_depths)
+        # per-stage rank of the low-rank CPE; None or 0 = full 27-tap CPE
+        enc_cpe_rank = tuple(enc_cpe_rank or (0,) * len(enc_depths))
+        dec_cpe_rank = tuple(dec_cpe_rank or (0,) * len(dec_depths))
         self.order = [order] if isinstance(order, str) else order
         self.cls_mode = cls_mode
         self.shuffle_orders = shuffle_orders
@@ -641,6 +681,7 @@ class PointTransformerV3(PointModule):
                         enable_flash=enable_flash,
                         upcast_attention=upcast_attention,
                         upcast_softmax=upcast_softmax,
+                        cpe_rank=enc_cpe_rank[s],
                     ),
                     name=f"block{i}",
                 )
@@ -691,6 +732,7 @@ class PointTransformerV3(PointModule):
                             enable_flash=enable_flash,
                             upcast_attention=upcast_attention,
                             upcast_softmax=upcast_softmax,
+                            cpe_rank=dec_cpe_rank[s],
                         ),
                         name=f"block{i}",
                     )

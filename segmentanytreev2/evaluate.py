@@ -2,6 +2,7 @@
 
     python -m segmentanytreev2.evaluate --split test --out runs/eval/test
     python -m segmentanytreev2.evaluate --split test --scenes CULS,SCION     # a subset (name prefixes)
+    python -m segmentanytreev2.evaluate --split test --model satv2-mini --out runs/eval/mini_test
     python -m segmentanytreev2.evaluate --split val --subset all --data-root data/my_dataset
 
 Metrics (ForestFormer3D evaluation protocol, IoU 0.5, pooled over scenes): precision, recall and F1 from summed
@@ -21,11 +22,10 @@ import numpy as np
 import torch
 
 from segmentanytreev2.metrics import aggregate, evaluate_scene
-from segmentanytreev2.model import load_model
-from segmentanytreev2.pipeline import InferenceSettings, fuse, semantic_from_votes, window_candidates
-from segmentanytreev2.predict import DEFAULT_CONFIG, DEFAULT_WEIGHTS
+from segmentanytreev2.pipeline import fuse, place_windows, semantic_from_votes, window_candidates
 from segmentanytreev2.scenes import list_scenes
 from segmentanytreev2.voxel import voxelize
+from segmentanytreev2.zoo import add_model_arguments, from_arguments
 
 
 def main():
@@ -36,8 +36,7 @@ def main():
     ap.add_argument("--data-root", default="", help="dataset root (default: $SATV2_DATA or data/FOR-instanceV2)")
     ap.add_argument("--scenes", default="", help="comma-separated scene names or name prefixes")
     ap.add_argument("--out", default="runs/eval/latest")
-    ap.add_argument("--weights", default=str(DEFAULT_WEIGHTS))
-    ap.add_argument("--config", default=str(DEFAULT_CONFIG))
+    add_model_arguments(ap)
     ap.add_argument("--grid", type=float, default=0.1, help="voxel size of the model (0.1 m reported, 0.2 m base)")
     ap.add_argument("--tta", action="store_true", help="4 rotations about z")
     ap.add_argument("--no-flash", action="store_true")
@@ -45,21 +44,21 @@ def main():
     args = ap.parse_args()
     if not torch.cuda.is_available():
         raise SystemExit("SegmentAnyTreeV2 inference needs a CUDA GPU")
-    s = InferenceSettings(grid=args.grid, tta_rot=(0.0, 90.0, 180.0, 270.0) if args.tta else (0.0,))
     scenes = list_scenes(args.split, args.subset, data_root=args.data_root or None,
                          names=[x for x in args.scenes.split(",") if x])
     out = Path(args.out)
     (out / "labels").mkdir(parents=True, exist_ok=True)
-    model, _ = load_model(args.config, args.weights, flash=not args.no_flash)
+    model, s, _ = from_arguments(args, grid=args.grid)
     print(f"{len(scenes)} scenes ({args.split}, {args.subset})", flush=True)
     results, rows = [], []
     for sc in scenes:
         t0 = time.time()
         coord, segment, instance = sc.load()
         vs = voxelize(coord, s.grid, rep="mean")
-        cands, sem_acc, n_win = window_candidates(model, vs, s)
+        centers = place_windows(vs, s)
+        cands, sem_acc, n_win = window_candidates(model, vs, s, centers=centers)
         sem_vox = semantic_from_votes(sem_acc)
-        label_vox, _ = fuse(cands, vs, sem_vox, s)
+        label_vox, _ = fuse(cands, vs, sem_vox, s, centers)
         inst_pred = label_vox[vs.inverse]
         seg_pred = sem_vox[vs.inverse]
         seg_gt = segment.astype(np.int32) - 1

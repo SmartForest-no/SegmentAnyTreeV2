@@ -48,9 +48,10 @@ def build_from_config(config_path: str, overrides: Dict | None = None, flash: bo
 
 
 def load_model(config_path: str, checkpoint: str, device: str = "cuda", overrides: Dict | None = None,
-               flash: bool = True, strict: bool = True):
+               flash: bool = True, strict: bool = True, decoder_layers: int = 0):
     """Build the network and load weights. The checkpoint may be a plain state dict (released weights) or a
-    training checkpoint with a 'state_dict' entry."""
+    training checkpoint with a 'state_dict' entry. decoder_layers > 0 keeps only the first layers of the instance
+    decoder (every layer is trained to predict masks, so the decoder can stop early)."""
     model, cfg = build_from_config(config_path, overrides, flash=flash)
     sd = torch.load(checkpoint, map_location="cpu", weights_only=False)
     sd = sd.get("state_dict", sd)
@@ -62,6 +63,8 @@ def load_model(config_path: str, checkpoint: str, device: str = "cuda", override
         if strict:
             raise RuntimeError(msg)
         print("[load_model] " + msg)
+    if decoder_layers:
+        model.decoder.inst_blocks = model.decoder.inst_blocks[:decoder_layers]
     model = model.to(device).eval()
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True

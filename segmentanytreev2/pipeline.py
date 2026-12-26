@@ -15,7 +15,7 @@ evaluation):
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -50,6 +50,25 @@ class InferenceSettings:
     min_tree_height: float = 1.4825   # trees whose top is less than this above the local ground are removed
     ground_filter: bool = True        # crown fragments floating above the ground are removed
     boundary_filter: bool = False
+    # window placement and speed; the defaults are the paper's pipeline, satv2-mini changes them (segmentanytreev2.zoo)
+    layout: str = "grid"              # "grid": centres every `step` m; "canopy": only over canopy (tiling.py)
+    overlap: float = 6.0              # canopy layout: guaranteed overlap of neighbouring windows (m)
+    fast: bool = False                # batched bf16 inference with subsampled seeding and cross-attention (fast.py)
+    batch_voxels: int = 600_000       # fast: voxel budget of one batched backbone pass
+    fps_cap: int = 20_000             # fast: seeds are drawn from at most this many random tree voxels
+    decoder_voxels: int = 200_000     # fast: the decoder attends to at most this many random tree voxels
+
+
+def place_windows(vs: VoxelScene, s: InferenceSettings) -> np.ndarray:
+    """Window centres (K, 2) of a voxelized plot. A plot without any canopy falls back to the regular grid."""
+    if s.layout == "canopy":
+        from segmentanytreev2.tiling import canopy_centers
+        centers = canopy_centers(vs.coord, s.radius, s.overlap)
+        if len(centers):
+            return centers
+    elif s.layout != "grid":
+        raise ValueError(f"unknown window layout {s.layout!r}")
+    return window_centers(vs.coord[:, :2], s.step)
 
 
 def rotate_xy(c: np.ndarray, deg: float) -> np.ndarray:
@@ -62,15 +81,20 @@ def rotate_xy(c: np.ndarray, deg: float) -> np.ndarray:
     return out
 
 
-def window_candidates(model, vs: VoxelScene, s: InferenceSettings, amp_dtype=torch.bfloat16
-                      ) -> Tuple[List[WindowCandidates], np.ndarray, int]:
+def window_candidates(model, vs: VoxelScene, s: InferenceSettings, amp_dtype=torch.bfloat16,
+                      centers: Optional[np.ndarray] = None) -> Tuple[List[WindowCandidates], np.ndarray, int]:
     """Run the network on all windows of a voxelized plot.
 
     Returns the window candidates, the summed semantic probabilities per voxel (V, 3) and the number of windows.
+    centers: window centres from place_windows (computed here if not given).
     """
+    if centers is None:
+        centers = place_windows(vs, s)
+    if s.fast:
+        from segmentanytreev2.fast import window_candidates_fast
+        return window_candidates_fast(model, vs, s, centers)
     V = vs.coord.shape[0]
     amp = s.amp != "fp32"
-    centers = window_centers(vs.coord[:, :2], s.step)
     members = window_members(vs.coord[:, :2], centers, s.radius)
     sem_acc = np.zeros((V, 3), dtype=np.float32)
     cands: List[WindowCandidates] = []
@@ -121,18 +145,22 @@ def semantic_from_votes(sem_acc: np.ndarray) -> np.ndarray:
     return out
 
 
-def fuse(cands: List[WindowCandidates], vs: VoxelScene, sem_final: np.ndarray, s: InferenceSettings):
-    """Hypothesis fusion of the window candidates. Returns the instance id per voxel (-1 none, 1..K trees) and
-    the selection score of every instance (index = instance id)."""
+def fuse(cands: List[WindowCandidates], vs: VoxelScene, sem_final: np.ndarray, s: InferenceSettings,
+         centers: Optional[np.ndarray] = None):
+    """Hypothesis fusion of the window candidates (centers: as in window_candidates).
+
+    Returns the instance id per voxel (-1 none, 1..K trees) and the selection score of every instance (index = instance id)."""
     V = vs.coord.shape[0]
     if not cands:
         return np.full(V, -1, np.int32), np.zeros(1, np.float32)
-    centers = window_centers(vs.coord[:, :2], s.step)
+    if centers is None:
+        centers = place_windows(vs, s)
     cons, _, score = consensus(cands, V, vs.coord, centers, s.radius)
     rank = cons * score
     fp = FusionParams(tau=s.tau, score_mode="cons", score_thr=s.rank_thr, conf_thr=s.conf_thr,
                       boundary_filter=s.boundary_filter, ground_filter=s.ground_filter,
                       global_overlap=s.global_overlap, min_points=s.min_points, min_tree_height=s.min_tree_height)
     info: dict = {}
-    label_vox = fuse_and_merge(cands, V, vs.counts, sem_final, vs.coord, rank, s.step, s.radius, fp, cache={}, info=info)
+    label_vox = fuse_and_merge(cands, V, vs.counts, sem_final, vs.coord, rank, s.step, s.radius, fp, cache={}, info=info,
+                               centers=centers)
     return label_vox.astype(np.int32), info["rank"]
