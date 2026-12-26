@@ -9,15 +9,16 @@ applied over the plot in overlapping windows whose predictions are fused into on
 
 ![SegmentAnyTreeV2 architecture](docs/figures/architecture.png)
 
-| FOR-instanceV2 test split (29 plots, 1,744 trees) | Precision | Recall | **F1** | MUCov | MWCov | mIoU |
-|---|---:|---:|---:|---:|---:|---:|
-| ForestFormer3D (official checkpoint, same evaluator) | 92.1 | 76.8 | 83.8 | 81.7 | 89.9 | 86.0 |
-| SegmentAnyTreeV2, trained on FOR-instanceV2 only | 90.9 | 87.2 | 89.0 | 84.8 | 90.8 | 88.2 |
-| **SegmentAnyTreeV2, trained on FOR-instance v3 (released model, 103.2 M parameters)** | **91.9** | **88.5** | **90.2** | **86.7** | **92.3** | **87.9** |
-| **[SegmentAnyTreeV2-mini](#segmentanytreev2-mini) (new: 21.1 M parameters, fast inference)** | **92.9** | **88.0** | **90.4** | **86.2** | **92.2** | **87.5** |
+| FOR-instanceV2 test split (29 plots, 1,744 trees) | Precision | Recall | **F1** | MUCov | MWCov | mIoU | Time per million points |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| ForestFormer3D (official checkpoint, same evaluator) | 92.1 | 76.8 | 83.8 | 81.7 | 89.9 | 86.0 | – |
+| SegmentAnyTreeV2, trained on FOR-instanceV2 only | 90.9 | 87.2 | 89.0 | 84.8 | 90.8 | 88.2 | 37.5 s (A100) |
+| **SegmentAnyTreeV2, trained on FOR-instance v3 (released model, 103.2 M parameters)** | **91.9** | **88.5** | **90.2** | **86.7** | **92.3** | **87.9** | 37.5 s (A100) |
+| **[SegmentAnyTreeV2-mini](#segmentanytreev2-mini) (new: 21.1 M parameters, fast inference)** | **92.9** | **88.0** | **90.4** | **86.2** | **92.2** | **87.5** | **2.7 s (RTX 5060 Ti)** |
 
-Instance metrics at IoU 0.5, pooled over all plots; single pass, mean of three evaluations. Inference of the full
-model runs at about 37.5 s per million points on one NVIDIA A100 (peak GPU memory 14.7 GB).
+Instance metrics at IoU 0.5, pooled over all plots; single pass, mean of three evaluations. Times are for one
+GPU, and the two models were timed on different ones: the full model on an NVIDIA A100 (peak GPU memory 14.7 GB), the
+mini model on a desktop NVIDIA RTX 5060 Ti (6.9 GB).
 
 **New: [SegmentAnyTreeV2-mini](#segmentanytreev2-mini) (`--model satv2-mini`)**, a pruned version with 21.1 M instead
 of 103.2 M parameters and a fast inference pipeline. It reaches F1 90.4 on the same test split and segments all 29
